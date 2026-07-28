@@ -2567,8 +2567,8 @@ var qrcode = function() {
 /* ============================================================
    CONFIG
    ============================================================ */
-var API_BASE = "https://duskyr.com/api/upi";     // change if you self-host the API elsewhere
-var DEFAULT_KEY = ""; // paste your upi_live_ key here, or leave blank to enter it in the page.
+var API_BASE = "https://upiapi.linhtd.com";     // Official UPI QR API host
+var DEFAULT_KEY = ""; // paste your upi_ key here, or leave blank to enter it in the page.
 var POLL_MS = 4000;          // poll cadence (ms)
 var POLL_MAX_MS = 6*60*1000; // give up after 6 min
 
@@ -2650,19 +2650,16 @@ async function refreshBalance(){
   if(!k){ balVal.textContent="—"; return; }
   balVal.textContent="…";
   try{
-    var r=await fetch(API_BASE+"/v1/balance",{headers:authHeaders()});
+    var r=await fetch(API_BASE+"/api/v1/me",{headers:authHeaders()});
     var d=await r.json();
     if(r.ok && d && d.ok){
-      balVal.innerHTML="<b>$"+Number(d.credits_usd).toFixed(2)+"</b> · "+d.creations_remaining+" links";
+      balVal.innerHTML="<b>"+d.balance+"</b> credits (reserved: "+d.reserved+")";
     }else if(r.status===401){
       balVal.textContent="invalid key";
     }else{
-      balVal.textContent="—";
+      balVal.textContent=(d && d.message) ? d.message : "—";
     }
   }catch(e){
-    // A fetch that throws (not an HTTP error) almost always means the page is
-    // opened as a local file:// — browsers block cross-origin requests from
-    // file://. Deploy the file to any https host and it works.
     balVal.textContent = (location.protocol==="file:") ? "open via https" : "offline";
   }
 }
@@ -2683,30 +2680,82 @@ async function createLink(){
 
   localStorage.setItem(LS,key);
   setBtnLoading(true);
-  // reveal result card in processing state
   formCard.style.display="none";
   resultCard.classList.add("show");
   successBlock.style.display="none"; failBlock.style.display="none";
-  showStatus("processing","Submitting…","");
+  showStatus("processing","Submitting ChatGPT session to API…","");
 
-  var body={ session_json: sess };
-  var ref=refInput.value.trim(); if(ref) body.reference=ref;
+  var body={};
+  if(sess.charAt(0)==="{"){
+    body.session_json = sess;
+  } else {
+    body.access_token = sess;
+  }
+  var ref=refInput.value.trim(); if(ref) body.email=ref;
 
   try{
-    var r=await fetch(API_BASE+"/v1/create",{method:"POST",headers:authHeaders(),body:JSON.stringify(body)});
-    var d={}; try{ d=await r.json(); }catch(e){}
-    if(!r.ok || !d.ok){
-      var msg = (d && (d.message||d.error)) || httpMsg(r.status);
+    var response = await fetch(API_BASE+"/api/v1/jobs", {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify(body)
+    });
+
+    if(!response.ok){
+      var errData = {}; try{ errData = await response.json(); }catch(e){}
+      var msg = (errData && (errData.message || errData.error)) || httpMsg(response.status);
       failFlow(msg, false);
       setBtnLoading(false);
       return;
     }
-    // processing → poll
-    showStatus("processing","Creating your UPI link…", d.order_code);
-    refreshBalance();
-    pollOrder(d.order_code);
+
+    // Process SSE stream
+    var reader = response.body.getReader();
+    var decoder = new TextDecoder("utf-8");
+    var buffer = "";
+
+    while(true){
+      var res = await reader.read();
+      if(res.done) break;
+      buffer += decoder.decode(res.value, {stream: true});
+      var lines = buffer.split("\n\n");
+      buffer = lines.pop(); // save trailing partial block
+
+      for(var i=0; i<lines.length; i++){
+        var block = lines[i].trim();
+        if(!block) continue;
+        var eventType = "message";
+        var dataStr = "";
+        var blockLines = block.split("\n");
+        for(var j=0; j<blockLines.length; j++){
+          var line = blockLines[j];
+          if(line.indexOf("event:")===0){ eventType = line.substring(6).trim(); }
+          else if(line.indexOf("data:")===0){ dataStr = line.substring(5).trim(); }
+        }
+        if(!dataStr) continue;
+        var eventData = {}; try{ eventData = JSON.parse(dataStr); }catch(e){}
+
+        if(eventType === "queued" || eventType === "accepted"){
+          showStatus("processing", "Queued position #" + (eventData.position || 1), eventData.job_id);
+        } else if(eventType === "started"){
+          showStatus("processing", "Processing ChatGPT session...", eventData.job_id);
+        } else if(eventType === "log"){
+          showStatus("processing", eventData.message || "Processing...", eventData.job_id);
+        } else if(eventType === "done"){
+          setBtnLoading(false);
+          var finalUrl = eventData.payment_url || eventData.payment_link || (eventData.qr_png_base64 ? eventData.qr_png_base64 : "");
+          successFlow(finalUrl, eventData.job_id);
+          refreshBalance();
+          return;
+        } else if(eventType === "failed" || eventType === "timeout" || eventType === "cancelled"){
+          setBtnLoading(false);
+          failFlow(eventData.message || eventData.detail || eventData.error || "Job failed.", false);
+          refreshBalance();
+          return;
+        }
+      }
+    }
   }catch(e){
-    failFlow("Network error — check your connection and try again.", false);
+    failFlow("Network error — check connection or CORS.", false);
     setBtnLoading(false);
   }
 }
