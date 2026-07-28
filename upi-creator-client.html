@@ -150,8 +150,14 @@
     <b>Opened as a local file.</b> <span style="color:var(--sub)">The browser blocks API calls from <code>file://</code>, so balance and link creation will not work here. Upload this file to any https host (Netlify, Vercel, Cloudflare Pages, your server) and open it there — then it works.</span>
   </div>
 
+  <!-- mode switcher -->
+  <div style="display:flex;gap:8px;margin-bottom:16px;background:var(--tile);padding:4px;border-radius:12px;border:1px solid var(--hair)">
+    <button id="tabDirect" type="button" style="flex:1;padding:8px;border:none;border-radius:9px;background:var(--acc);color:#0a1020;font-weight:700;font-size:13px;cursor:pointer">Direct UPI (Free / 0 Credits)</button>
+    <button id="tabApi" type="button" style="flex:1;padding:8px;border:none;border-radius:9px;background:transparent;color:var(--sub);font-weight:600;font-size:13px;cursor:pointer">API Mode (Requires Credits)</button>
+  </div>
+
   <!-- balance -->
-  <div class="bal">
+  <div class="bal" id="balCard" style="display:none">
     <span class="l">
       <svg viewBox="0 0 24 24" fill="none"><path d="M3 8.5A2.5 2.5 0 0 1 5.5 6h13A2.5 2.5 0 0 1 21 8.5v7A2.5 2.5 0 0 1 18.5 18h-13A2.5 2.5 0 0 1 3 15.5v-7Z" stroke="currentColor" stroke-width="1.7"/><path d="M16 12.5h3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
       Balance
@@ -162,8 +168,33 @@
     </span>
   </div>
 
-  <!-- form -->
-  <div class="card" id="formCard">
+  <!-- direct form -->
+  <div class="card" id="directFormCard">
+    <div class="field">
+      <label>UPI ID / VPA <span class="req">*</span></label>
+      <input id="upiVpa" type="text" spellcheck="false" placeholder="e.g. merchant@upi or 9876543210@paytm">
+    </div>
+    <div class="field">
+      <label>Payee Name <span style="color:var(--dim);font-weight:500">(optional)</span></label>
+      <input id="upiName" type="text" placeholder="e.g. John Doe">
+    </div>
+    <div class="row">
+      <div class="field">
+        <label>Amount (₹) <span style="color:var(--dim);font-weight:500">(optional)</span></label>
+        <input id="upiAmount" type="number" step="any" min="0" placeholder="e.g. 500">
+      </div>
+      <div class="field">
+        <label>Note <span style="color:var(--dim);font-weight:500">(optional)</span></label>
+        <input id="upiNote" type="text" maxlength="64" placeholder="e.g. Order #101">
+      </div>
+    </div>
+    <button class="btn" id="createDirectBtn" style="margin-top:16px">
+      <span class="lbl">Generate Direct UPI QR · Free ($0.00)</span>
+    </button>
+  </div>
+
+  <!-- api form -->
+  <div class="card" id="formCard" style="display:none">
     <div class="field">
       <label>API key <span class="req">*</span></label>
       <div class="keybar">
@@ -2760,13 +2791,60 @@ function fallbackCopy(text,cb){
   document.body.removeChild(ta);
 }
 
+/* Tab switching & Direct UPI logic */
+var tabDirect=$("tabDirect"), tabApi=$("tabApi");
+var directFormCard=$("directFormCard"), balCard=$("balCard");
+var upiVpa=$("upiVpa"), upiName=$("upiName"), upiAmount=$("upiAmount"), upiNote=$("upiNote");
+var createDirectBtn=$("createDirectBtn");
+var currentMode="direct";
+
+tabDirect.addEventListener("click",function(){
+  currentMode="direct";
+  tabDirect.style.background="var(--acc)"; tabDirect.style.color="#0a1020";
+  tabApi.style.background="transparent"; tabApi.style.color="var(--sub)";
+  directFormCard.style.display="block";
+  formCard.style.display="none";
+  balCard.style.display="none";
+});
+
+tabApi.addEventListener("click",function(){
+  currentMode="api";
+  tabApi.style.background="var(--acc)"; tabApi.style.color="#0a1020";
+  tabDirect.style.background="transparent"; tabDirect.style.color="var(--sub)";
+  formCard.style.display="block";
+  directFormCard.style.display="none";
+  balCard.style.display="flex";
+});
+
+createDirectBtn.addEventListener("click",function(){
+  var vpa=upiVpa.value.trim();
+  if(!vpa || vpa.indexOf("@")===-1){ toast("Enter a valid UPI ID / VPA"); upiVpa.focus(); return; }
+  
+  var name=upiName.value.trim();
+  var amt=upiAmount.value.trim();
+  var note=upiNote.value.trim();
+
+  // Construct standard NPCI UPI URI scheme (0 API credits required)
+  var upiUrl = "upi://pay?pa=" + encodeURIComponent(vpa);
+  if(name) upiUrl += "&pn=" + encodeURIComponent(name);
+  if(amt) upiUrl += "&am=" + encodeURIComponent(amt);
+  upiUrl += "&cu=INR";
+  if(note) upiUrl += "&tn=" + encodeURIComponent(note);
+
+  directFormCard.style.display="none";
+  resultCard.classList.add("show");
+  successFlow(upiUrl, "LOCAL");
+});
+
 /* reset */
 againBtn.addEventListener("click",function(){
   polling=false; clearTimeout(pollTimer);
   resultCard.classList.remove("show");
-  formCard.style.display="block";
-  sessionInput.value=""; refInput.value="";
-  sessionInput.focus();
+  if(currentMode==="direct"){
+    directFormCard.style.display="block";
+  }else{
+    formCard.style.display="block";
+  }
 });
 
 createBtn.addEventListener("click",createLink);
